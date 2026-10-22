@@ -2,15 +2,17 @@ import qualified Data.Set as Set
 import qualified Data.Tree as DT
 import Data.List (subsequences)
 import Data.Maybe (listToMaybe, mapMaybe)
+import Control.Monad (replicateM)
 
 -- Definition of Formula outlined in 2.1 extended with `Intuitionistic OR` and `Dependence Logic` assuming Negating Normal Form
-data Formula = PropVar String 
-                | NegPropVar String 
+-- Currently this implements all of 4.2
+data Formula = Prop String 
+                | NegProp String 
                 |  Formula `And` Formula 
                 |  Formula `Or` Formula
                 | OrSplit Formula Formula [Set.Set Int]
                 |  Formula `IntOr`Formula
-                | Dep [String]
+                | PLDep [Formula] Formula
                 deriving (Show, Eq)
 
 data LabelFormula = Label (Set.Set Int) Formula
@@ -27,18 +29,21 @@ data Tree  = Leaf BranchStatus | Node LabelFormula [Tree]
 -- how many unique variables there are and
 -- how many intuitionistic dijustions are presents in the formula
 getVar :: Formula -> [String]
-getVar (NegPropVar x) = [x]
-getVar (PropVar x) = [x]
+getVar (NegProp x) = [x]
+getVar (Prop x) = [x]
 getVar (And f1 f2) = getVar f1 ++ getVar f2
 getVar (Or f1 f2) = getVar f1 ++ getVar f2
 getVar (IntOr f1 f2) = getVar f1 ++ getVar f2
+getVar (PLDep [] q) = getVar q
+getVar (PLDep (p:ps) q) = getVar p ++ getVar  (PLDep (ps) q)  -- Not sure
 
 countIntOr :: Formula -> Int
-countIntOr (PropVar x) = 0
-countIntOr (NegPropVar x) = 0
+countIntOr (Prop x) = 0
+countIntOr (NegProp x) = 0
 countIntOr (And f1 f2) = countIntOr f1 + countIntOr f2
 countIntOr (Or f1 f2) = countIntOr f1 + countIntOr f2
 countIntOr (IntOr f1 f2) = 1 + countIntOr f1 + countIntOr f2
+countIntOr (PLDep (p:ps) q) = 2^length (p:ps) -- Not sure
 
 
 uniqueVars :: Formula -> [String]
@@ -58,8 +63,8 @@ createLF f = Label (createLabel f) f
 checkContradiction :: LabelFormula -> [LabelFormula] -> Bool
 checkContradiction (Label set _) xs
         | Set.null set = True 
-checkContradiction (Label set (PropVar x)) xs = Set.size set == 1 && Label set (NegPropVar x) `elem` xs 
-checkContradiction (Label set (NegPropVar x)) xs = Set.size set == 1 && Label set (PropVar x) `elem` xs 
+checkContradiction (Label set (Prop x)) xs = Set.size set == 1 && Label set (NegProp x) `elem` xs 
+checkContradiction (Label set (NegProp x)) xs = Set.size set == 1 && Label set (Prop x) `elem` xs 
 checkContradiction _ _ = False
 
 
@@ -69,7 +74,23 @@ powerSet s = map Set.fromList $ subsequences (Set.toList s)
 
 -- Split cardinality of 2 creation for Split
 powerSet2 :: Ord a => Set.Set a -> [Set.Set a]
-powerSet2 s = map Set.fromList $ filter (\x -> length x == 2) $ subsequences (Set.toList s)
+powerSet2 s = filter (\x -> length x == 2) $ powerSet s
+
+
+allBools :: Int -> [[Bool]]
+allBools n = replicateM n [True, False]
+
+-- g1..gk functions creator based on the number of propositional variables n and the values for each function being True or False
+gFunctions :: Int -> [(Int,[Bool])]
+gFunctions n = zip [1..2^n] $ allBools n
+                
+
+
+-- Negate prop if the g function outputs false
+negProp :: Formula -> Formula
+negProp (Prop p) = NegProp p
+negProp (NegProp p) = Prop p
+negProp f = f
 
 
 -- This function takes two arguments, the formulas that are unproccessed and the formulas that are fully evaluated
@@ -81,18 +102,18 @@ tableauxSolve (x:xs) evaluated
         | checkContradiction x evaluated = Node x $ [Leaf Closed] 
         | otherwise = case x of 
                 -- Prop Rule
-                (Label set (PropVar p)) ->
+                (Label set (Prop p)) ->
                         if Set.size set == 1
                                 then Node x  [tableauxSolve xs (x:evaluated)]
                         else Node x [tableauxSolve (newX:xs) (x:evaluated) | newX <- newXs]
-                                where newXs = [Label (Set.singleton s) (PropVar p) | s <- Set.toList set ]
+                                where newXs = [Label (Set.singleton s) (Prop p) | s <- Set.toList set ]
                                 
                 --NegProp Rule
-                (Label set (NegPropVar p)) ->
+                (Label set (NegProp p)) ->
                         if Set.size set == 1
                                 then Node x [tableauxSolve xs (x:evaluated)]
                         else Node x [tableauxSolve (newX:xs) (x:evaluated) | newX <- newXs]
-                                where newXs = [Label (Set.singleton s) (NegPropVar p) | s <- Set.toList set ]
+                                where newXs = [Label (Set.singleton s) (NegProp p) | s <- Set.toList set ]
 
                 -- Conjunction Rule
                 (Label set (And f1 f2)) -> Node x [tableauxSolve (lf1:xs) (x:evaluated), tableauxSolve (lf2:xs) (x:evaluated)  ]
@@ -122,19 +143,26 @@ tableauxSolve (x:xs) evaluated
 
 
                 -- Split and Dep rule
-                (Label set (Dep [var])) -> 
+                (Label set (PLDep (p:ps) f)) -> 
                         if Set.size set == 2
-                                then Node x [tableauxSolve (xs) (x:evaluated)]  -- Not implemented - Placeholder for PL Dep rule
-                        
-                        else 
-                                Node x [tableauxSolve (newX:xs) (x:evaluated) | newX <-newXs] 
-                                where newXs = [Label s (Dep [var]) | s <- powerSet2 set ] 
+                                then Node x newBranches  --PL dep
+                                else Node x [tableauxSolve (newX:xs) (x:evaluated) | newX <-newXs]  --Split
+                        where 
+                                --Split
+                                newXs = [Label s (PLDep (p:ps) f) | s <- powerSet2 set ] 
 
 
--- checkValidity :: Tree -> Bool
--- checkValidity (Leaf  (Open xs)) = False
--- checkValidity (Leaf Closed) = True
--- checkValidity (Node lf children ) = all checkValidity children
+                                --PLDep
+                                depLast = Label set  f
+                                negDepLast = Label set $ negProp f
+                                n = length (p:ps)
+                                g = gFunctions n
+
+                                newBranches = [tableauxSolve (branch k ++ depLast:negDepLast:xs) (x:evaluated) | k <- [1..length g]]
+
+                                branch k = [ Label (Set.singleton s) (if snd(g !! (k-1)) !! (i-1) then p else negProp p)  | (i, p) <- enumP, s <- Set.toList set]
+
+                                enumP = zip [1..n] (p:ps)
 
 
 extractOpenBranch :: Tree -> Maybe [LabelFormula]
@@ -143,16 +171,14 @@ extractOpenBranch (Leaf Closed)    = Nothing
 extractOpenBranch (Node _ children) =
     listToMaybe (mapMaybe extractOpenBranch children)
 
+
 generateCounterModel :: [LabelFormula] -> [(Int,String, Int)]
-generateCounterModel lfs = [(int, var, if Label (Set.singleton int) (NegPropVar var) `elem` lfs then 1 else 0) |  int <- k, var <- vars ]
+generateCounterModel lfs = [(int, var, if Label (Set.singleton int) (NegProp var) `elem` lfs then 1 else 0) |  int <- k, var <- vars ]
                                 where 
                                         (Label set formula) = last lfs 
                                         k = Set.toList set
                                         vars = uniqueVars formula
                                         
-
-
-
 
 
 -- A simple CLI way to view the tree
@@ -165,23 +191,25 @@ customToDataTree (Node label children) = DT.Node (show label) (map customToDataT
 printTree :: Tree -> IO ()
 printTree = putStrLn . DT.drawTree . customToDataTree
 
+
 -- To run this program, you can run `runghc main.hs` from the directory containing the file
 -- you can make your own formulas in main below and test them out
 -- if you want to output the tree for formula and it's countermodel if formula isn't valid then run `runghc main.hs > output.txt`
 main :: IO ()
 main = do
-    let f1 = (PropVar "p" `And` NegPropVar "q") `IntOr` (NegPropVar "p")
-    let f2 = (PropVar "p" `And` NegPropVar "p")
-    let f3 = (PropVar "p" `IntOr` NegPropVar "q") `And` (PropVar "r" `IntOr` NegPropVar "s") 
-    let f4 = (PropVar "p" `IntOr` NegPropVar "p")
-    let f5 = (PropVar "p" `Or` NegPropVar "p")
-    let f6 = (PropVar "p" `Or` NegPropVar "q")
-    let f7 = (PropVar "p" `Or` NegPropVar "p") `And`(PropVar "q" `Or` NegPropVar "q")
-    let f8 = (((PropVar "p" `And` NegPropVar "q") `IntOr` (PropVar "r" `And` PropVar "s"))`And`((NegPropVar "t" `IntOr` PropVar "u")`And` (PropVar "v" `And` NegPropVar "w")))`IntOr`(((PropVar "x" `And` NegPropVar "y")`And` (PropVar "z" `IntOr` NegPropVar "a"))`And`((PropVar "b" `IntOr` PropVar "c")`And` (NegPropVar "d" `And` PropVar "e")))`And`(((PropVar "f" `IntOr` NegPropVar "g")`And` (PropVar "h" `And` NegPropVar "i"))`IntOr`((PropVar "j" `And` PropVar "k")`And` (NegPropVar "l" `IntOr` PropVar "m")))`And`(((PropVar "n" `And` NegPropVar "o")`IntOr` (PropVar "p2" `And` PropVar "q2"))`And`((NegPropVar "r2" `And` PropVar "s2")`IntOr` (PropVar "t2" `And` NegPropVar "u2"))) `IntOr`(((PropVar "v2" `And` PropVar "w2")`And` (NegPropVar "x2" `IntOr` PropVar "y2"))`And`((PropVar "z2" `IntOr` NegPropVar "a2")`And` (PropVar "b2" `And` NegPropVar "c2")))`And` (((PropVar "d2" `And` PropVar "e2")`IntOr` (NegPropVar "f2" `And` PropVar "g2"))`And`((PropVar "h2" `IntOr` NegPropVar "i2")`And` (PropVar "j2" `And` NegPropVar "k2")))
-    let lf = createLF f6
+    let f1 = PLDep [Prop "p"] (Prop "p")
+    let f2 = PLDep [Prop "p"] (Prop "q") `And` PLDep [Prop "q"] (Prop "p")
+    let f3 = PLDep [Prop "p"] (Prop "q") `Or` PLDep [Prop "q"] (Prop "p")
+    let f4 = PLDep [Prop "p"] (Prop "p") `Or` PLDep [Prop "p"] (Prop "p")
+    let f5 = PLDep [Prop "p"] (Prop "r")
+    let f6 = PLDep [Prop "p"] (Prop "q") `Or` PLDep [Prop "q"] (Prop "r") `Or` PLDep [Prop "r"] (Prop "p")
+    let f8 = PLDep [Prop "p", Prop "q"] (Prop "p2")
+    let f7 = Prop "p" `Or` NegProp "p" `And` Prop "p"
+    let lf = createLF f1
     let tree = tableauxSolve [lf] []
 
-    printTree tree
+    putStrLn $ show lf 
+    --printTree tree
     case (extractOpenBranch tree) of
          Nothing -> putStrLn "Valid: no countermodel"
          Just branch -> print (generateCounterModel branch)
