@@ -65,6 +65,7 @@ checkContradiction (Label set _) xs
         | Set.null set = True 
 checkContradiction (Label set (Prop x)) xs = Set.size set == 1 && Label set (NegProp x) `elem` xs 
 checkContradiction (Label set (NegProp x)) xs = Set.size set == 1 && Label set (Prop x) `elem` xs 
+checkContradiction (Label set (PLDep ps q)) xs = Set.size set == 1
 checkContradiction _ _ = False
 
 
