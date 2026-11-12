@@ -5,8 +5,7 @@ import Data.Maybe (listToMaybe, mapMaybe)
 import Control.Monad (replicateM)
 import GHC.Stack (ccLabel)
 
--- Definition of Formula outlined in 2.1 extended with `Intuitionistic OR` and `Dependence Logic` and the Modal Logic assuming Negating Normal Form
--- Currently this implements all of 4.2 and Box rule of 4.3, Dep rule has been modified so it is chosen by the Logic which labeled method it goes for
+-- This implements all of Section 4.2 and Section 4.3, albeit the OR rule needs to be optimised if possible
 data Formula = Prop String 
                 | NegProp String 
                 |  Formula `And` Formula 
@@ -18,11 +17,21 @@ data Formula = Prop String
                 | Box Formula
                 deriving (Show, Eq)
 
-data Logic = Propositional | Modal  -- User defined choice, this will be typechecked, e.g if user inputs dep(non atomic formula,non atomic formula) but puts logic as Propositional it will give an error saying it is not possible
+--Added for classical negation (to be implemented)
+data Sign = T | F 
+                deriving(Show, Eq)
+
+-- User defined choice, this will be typechecked
+-- e.g if user inputs dep(non atomic formula,non atomic formula) but puts logic as Propositional it will give an error saying it is not possible
+data Logic = Propositional | Modal  
                 deriving(Show, Eq)
 
 data LabelFormula = Label (Set.Set Int) Formula
         deriving (Show, Eq)
+
+-- Added for classical negation (to be implemented)
+data SignedLabelFormula = Sign LabelFormula 
+        deriving(Show, Eq)
 
 data BranchStatus = Closed | Open [LabelFormula] [(Int,Int)] -- for extracting countermodels 
         deriving (Show, Eq)
@@ -99,7 +108,7 @@ powerSet s = map Set.fromList $ subsequences (Set.toList s)
 powerSet2 :: Ord a => Set.Set a -> [Set.Set a]
 powerSet2 s = filter (\x -> length x == 2) $ powerSet s
 
-
+-- creates combinations of true and false, a truth table
 allBools :: Int -> [[Bool]]
 allBools n = replicateM n [True, False]
 
@@ -107,7 +116,7 @@ allBools n = replicateM n [True, False]
 gFunctions :: Int -> [(Int,[Bool])]
 gFunctions n = zip [1..2^n] $ allBools n
 
-
+-- creates a truth table but with label contents
 allIndex :: Int -> Set.Set a -> [[a]]
 allIndex t set = replicateM t $ Set.toList set
 
@@ -347,7 +356,7 @@ main = do
         i9 = Dep [p] q Modal                                  -- dep(p,q)
         i10 = Dep [] (Box p) Modal                            -- dep([]p)
 
-    tableaux v9
+    tableaux i9
 
 
 
