@@ -1,0 +1,14 @@
+name: team-semantic-tableaux-solver
+version: 0.1.0.0
+
+dependencies:
+- base >= 4.7 && < 5
+- containers
+
+
+executables:
+  tableaux-solver:
+    main: Main.hs
+    source-dirs: app
+    ghc-options:
+    - -Wall

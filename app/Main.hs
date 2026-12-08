@@ -6,6 +6,7 @@ import Control.Monad (replicateM)
 
 
 -- This implements all of Section 4.2 and Section 4.3, albeit the OR rule needs to be optimised if possible
+-- Additionally implements classical negation for Section 4.2
 data Formula = Prop String 
                 | NegProp String 
                 |  Formula `And` Formula 
@@ -393,12 +394,11 @@ tableaux f = if not (checkLogic f)
                         Nothing -> putStrLn "Valid: no countermodel"
                         Just (lfs, rs) -> print (generateCounterModel lfs rs)
 
-                --printTree tree
+                --printTree tree             -- you can uncomment this if you want but be aware that it is not intuitive to look at for big branching formulas
 
 
--- To run this program, you can run `runghc main.hs` from the directory containing the file
+-- To run this program, you can run `stack run` first and then `stack build` from the root directory
 -- you can make your own formulas in main below and test them out
--- if you want to output the tree for formula and it's countermodel if formula isn't valid then run `runghc main.hs > output.txt`
 main :: IO ()
 main = do
     let p = Prop "p"
