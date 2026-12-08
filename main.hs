@@ -3,7 +3,7 @@ import qualified Data.Tree as DT
 import Data.List (subsequences)
 import Data.Maybe (listToMaybe, mapMaybe)
 import Control.Monad (replicateM)
-import GHC.Stack (ccLabel)
+
 
 -- This implements all of Section 4.2 and Section 4.3, albeit the OR rule needs to be optimised if possible
 data Formula = Prop String 
@@ -15,23 +15,21 @@ data Formula = Prop String
                 | Dep [Formula] Formula Logic
                 | Diamond Formula
                 | Box Formula
-                deriving (Show, Eq)
+                | ClassicalNeg Formula
+        deriving (Show, Eq)
 
 --Added for classical negation (to be implemented)
 data Sign = T | F 
-                deriving(Show, Eq)
+        deriving(Show, Eq)
 
 -- User defined choice, this will be typechecked
 -- e.g if user inputs dep(non atomic formula,non atomic formula) but puts logic as Propositional it will give an error saying it is not possible
 data Logic = Propositional | Modal  
-                deriving(Show, Eq)
+        deriving(Show, Eq)
 
-data LabelFormula = Label (Set.Set Int) Formula
+data LabelFormula = Signed Sign (Set.Set Int) Formula
         deriving (Show, Eq)
 
--- Added for classical negation (to be implemented)
-data SignedLabelFormula = Sign LabelFormula 
-        deriving(Show, Eq)
 
 data BranchStatus = Closed | Open [LabelFormula] [(Int,Int)] -- for extracting countermodels 
         deriving (Show, Eq)
@@ -52,6 +50,7 @@ getVar (Dep [] q l) = getVar q
 getVar (Dep (f:fs) q l) = getVar f ++ getVar  (Dep (fs) q l)  
 getVar (Diamond f) = getVar f
 getVar (Box f) = getVar f
+getVar (ClassicalNeg f) = getVar f
 
 countIntOr :: Formula -> Int
 countIntOr (Prop x) = 0
@@ -62,6 +61,7 @@ countIntOr (IntOr f1 f2) = 1 + countIntOr f1 + countIntOr f2
 countIntOr (Dep fs q l) = 2^length fs
 countIntOr (Diamond f) = countIntOr f
 countIntOr (Box f) = countIntOr f
+countIntOr (ClassicalNeg f) = countIntOr f
 
 
 uniqueVars :: Formula -> [String]
@@ -84,19 +84,19 @@ createLabel f
 
 
 createLF :: Formula -> LabelFormula
-createLF f = Label (createLabel f) f
+createLF f = Signed F (createLabel f) f
 
 -- Extract label set from LabelFormula 
 getLabelSet :: LabelFormula -> Set.Set Int 
-getLabelSet (Label s _) = s
+getLabelSet (Signed _ s _) = s
 
 -- The different conditions when a branch can be closed
 checkContradiction :: LabelFormula -> [LabelFormula] -> Bool
-checkContradiction (Label set _) xs
-        | Set.null set = True 
-checkContradiction (Label set (Prop x)) xs = Set.size set == 1 && Label set (NegProp x) `elem` xs 
-checkContradiction (Label set (NegProp x)) xs = Set.size set == 1 && Label set (Prop x) `elem` xs 
-checkContradiction (Label set (Dep fs q l)) xs = Set.size set == 1
+checkContradiction (Signed sign set _) xs
+        | Set.null set && sign == F = True 
+checkContradiction (Signed sign set (Prop x)) xs = Set.size set == 1 && (Signed sign set (NegProp x) `elem` xs || Signed (oppSign sign) set (Prop x) `elem` xs)
+checkContradiction (Signed sign set (NegProp x)) xs = Set.size set == 1 && (Signed sign set (Prop x) `elem` xs || Signed (oppSign sign) set (NegProp x) `elem` xs)
+checkContradiction (Signed F set (Dep fs q l)) xs = Set.size set == 1
 checkContradiction _ _ = False
 
 
@@ -132,6 +132,11 @@ negateF (And f1 f2 ) = (negateF f1 ) `Or` (negateF f2)
 negateF (Diamond f) = Box $ negateF f
 negateF (Box f) = Diamond $ negateF f
 negateF f = f
+
+-- Helper function for checking contradictions
+oppSign :: Sign -> Sign
+oppSign T = F
+oppSign F = T
 
 --typecheck
 checkLogic :: Formula -> Bool
@@ -174,7 +179,7 @@ hasBox (NegProp _)      = False
 
 
 hasBoxLabel :: LabelFormula -> Bool
-hasBoxLabel (Label _ f) = hasBox f
+hasBoxLabel (Signed _ _ f) = hasBox f
 
 
 -- This function takes four arguments, the formulas that are unproccessed, the formulas that are fully evaluated, relations of worlds, and the maxindex of the labels
@@ -185,87 +190,153 @@ tableauxSolve [] evaluated relation maxIndex = Leaf $ Open evaluated relation
 tableauxSolve (x:xs) evaluated relation maxIndex
         | checkContradiction x evaluated = Node x $ [Leaf Closed] 
         | otherwise = case x of 
-                -- Prop Rule
-                (Label set (Prop p)) ->
+
+
+                (Signed F set (ClassicalNeg f)) -> 
+                        Node x [tableauxSolve (newX:xs) (x:evaluated) relation maxIndex ]
+                                where newX =  (Signed T set f)
+
+                (Signed T set (ClassicalNeg f)) -> 
+                        Node x [tableauxSolve (newX:xs) (x:evaluated) relation maxIndex ]
+                                where newX =  (Signed F set f)
+
+                (Signed T set (Prop p)) ->
                         if Set.size set == 1
                                 then Node x  [tableauxSolve xs (x:evaluated) relation maxIndex]
-                        else Node x [tableauxSolve (newX:xs) (x:evaluated) relation maxIndex | newX <- newXs]
-                                where newXs = [Label (Set.singleton s) (Prop p) | s <- Set.toList set ]
-                                
-                --NegProp Rule
-                (Label set (NegProp p)) ->
+                        else Node x [tableauxSolve (newXs++xs) (x:evaluated) relation maxIndex]
+                                where newXs = [Signed T (Set.singleton s) (Prop p) | s <- Set.toList set ]
+
+                (Signed T set (NegProp p)) ->
                         if Set.size set == 1
-                                then Node x [tableauxSolve xs (x:evaluated) relation maxIndex]
-                        else Node x [tableauxSolve (newX:xs) (x:evaluated) relation maxIndex | newX <- newXs]
-                                where newXs = [Label (Set.singleton s) (NegProp p) | s <- Set.toList set ]
+                                then Node x  [tableauxSolve xs (x:evaluated) relation maxIndex]
+                        else Node x [tableauxSolve (newXs++xs) (x:evaluated) relation maxIndex]
+                                where newXs = [Signed T (Set.singleton s) (NegProp p) | s <- Set.toList set ]
 
-                -- Conjunction Rule
-                (Label set (And f1 f2)) -> Node x [tableauxSolve (lf1:xs) (x:evaluated) relation maxIndex, tableauxSolve (lf2:xs) (x:evaluated) relation maxIndex]
+                (Signed T set (And f1 f2)) -> Node x [tableauxSolve (lf1:lf2:xs) (x:evaluated) relation maxIndex]
                         where 
-                                lf1 = Label set f1
-                                lf2 = Label set f2
+                                lf1 = Signed T set f1
+                                lf2 = Signed T set f2
 
-
-                -- Or rule   -lets not evaluate fully Or until its been exhausted
-                (Label set (Or f1 f2)) -> Node x $ [ tableauxSolve ((Label set (OrSplit f1 f2 (powerSet set))):xs) (x:evaluated) relation maxIndex]
-
-                (Label set (OrSplit f1 f2 [])) -> Node x [tableauxSolve xs (x:evaluated) relation maxIndex]
-
-                (Label set (OrSplit f1 f2 (ss:pset))) -> Node x [tableauxSolve (lf1:rest:xs) (x:evaluated) relation maxIndex,
-                                                                tableauxSolve (lf2:rest:xs) (x:evaluated) relation maxIndex]
-                                                                where 
-                                                                        lf1 =  (Label ss f1)
-                                                                        lf2 = (Label (Set.difference set ss) f2)
-                                                                        rest = Label set (OrSplit f1 f2 pset)
-
-
-                -- Intuitionistic disjunction Rule
-                (Label set (IntOr f1 f2)) -> Node x [tableauxSolve (lf1:lf2:xs) (x:evaluated) relation maxIndex]
+                (Signed T set (IntOr f1 f2)) -> Node x [tableauxSolve (lf1:xs) (x:evaluated) relation maxIndex, tableauxSolve (lf2:xs) (x:evaluated) relation maxIndex]
                         where 
-                                lf1 = Label set f1
-                                lf2 = Label set f2
+                                lf1 = Signed T set f1
+                                lf2 = Signed T set f2
+
+
+                (Signed T set (Or f1 f2)) ->
+                                        Node x [ tableauxSolve (Signed T y f1 : Signed T z f2 : xs) (x:evaluated) relation maxIndex | (y,z) <- covers set ]
+                                        where 
+                                                covers set = [ (y, Set.union (Set.difference set y) extra) | y <- powerSet set , extra <- powerSet y ]
 
 
                 -- Split and Dep rule
-                (Label set (Dep (fs) f logic)) -> 
+                (Signed T set (Dep (fs) f logic)) -> 
+                        if Set.size set == 2
+                                then Node x newBranches  --Dep
+                                else Node x [tableauxSolve (newXs++xs) (x:evaluated) relation maxIndex]  --Split
+                        where 
+                                --Split
+                                newXs = [Signed T s (Dep (fs) f logic) | s <- powerSet2 set ] 
+
+
+                                --Dep
+                                i1 = Set.toList set !! 0
+                                i2 = Set.toList set !! 1
+
+                                newFormulas1 = [[Signed T (Set.singleton i1) p, Signed T (Set.singleton i2) (negateF p)] | p <- fs ]
+                                newFormulas2 = [[Signed T (Set.singleton i2) p, Signed T (Set.singleton i1) (negateF p)] | p <- fs ]
+
+                                agreeQ1 = [[Signed T set f]]
+                                agreeQ2 = [[Signed T set (negateF f)]]
+
+                                allBranches = newFormulas1 ++ newFormulas2 ++ agreeQ1 ++ agreeQ2
+
+
+
+                                newBranches = [tableauxSolve (branch++xs) (x:evaluated) relation maxIndex | branch <- allBranches]
+                                                
+                                                                                                                        
+                -- Prop Rule
+                (Signed F set (Prop p)) ->
+                        if Set.size set == 1
+                                then Node x  [tableauxSolve xs (x:evaluated) relation maxIndex]
+                        else Node x [tableauxSolve (newX:xs) (x:evaluated) relation maxIndex | newX <- newXs]
+                                where newXs = [Signed F (Set.singleton s) (Prop p) | s <- Set.toList set ]
+                                
+                --NegProp Rule
+                (Signed F set (NegProp p)) ->
+                        if Set.size set == 1
+                                then Node x [tableauxSolve xs (x:evaluated) relation maxIndex]
+                        else Node x [tableauxSolve (newX:xs) (x:evaluated) relation maxIndex | newX <- newXs]
+                                where newXs = [Signed F (Set.singleton s) (NegProp p) | s <- Set.toList set ]
+
+                -- Conjunction Rule
+                (Signed F set (And f1 f2)) -> Node x [tableauxSolve (lf1:xs) (x:evaluated) relation maxIndex, tableauxSolve (lf2:xs) (x:evaluated) relation maxIndex]
+                        where 
+                                lf1 = Signed F set f1
+                                lf2 = Signed F set f2
+
+
+                -- Or rule   -lets not evaluate fully Or until its been exhausted
+                (Signed F set (Or f1 f2)) -> Node x $ [ tableauxSolve ((Signed F set (OrSplit f1 f2 (powerSet set))):xs) (x:evaluated) relation maxIndex]
+
+                (Signed F set (OrSplit f1 f2 [])) -> Node x [tableauxSolve xs (x:evaluated) relation maxIndex]
+
+                (Signed F set (OrSplit f1 f2 (ss:pset))) -> Node x [tableauxSolve (lf1:rest:xs) (x:evaluated) relation maxIndex,
+                                                                tableauxSolve (lf2:rest:xs) (x:evaluated) relation maxIndex]
+                                                                where 
+                                                                        lf1 =  (Signed F ss f1)
+                                                                        lf2 = (Signed F (Set.difference set ss) f2)
+                                                                        rest = Signed F set (OrSplit f1 f2 pset)
+
+
+                -- Intuitionistic disjunction Rule
+                (Signed F set (IntOr f1 f2)) -> Node x [tableauxSolve (lf1:lf2:xs) (x:evaluated) relation maxIndex]
+                        where 
+                                lf1 = Signed F set f1
+                                lf2 = Signed F set f2
+
+
+                -- Split and Dep rule
+                (Signed F set (Dep (fs) f logic)) -> 
                         if Set.size set == 2
                                 then Node x newBranches  --Dep
                                 else Node x [tableauxSolve (newX:xs) (x:evaluated) relation maxIndex| newX <-newXs]  --Split
                         where 
                                 --Split
-                                newXs = [Label s (Dep (fs) f logic) | s <- powerSet2 set ] 
+                                newXs = [Signed F s (Dep (fs) f logic) | s <- powerSet2 set ] 
 
 
                                 --Dep
-                                depLast = Label set  f
-                                negDepLast = Label set $ negateF f
+                                depLast = Signed F set  f
+                                negDepLast = Signed F set $ negateF f
                                 n = length (fs)
                                 g = gFunctions n
 
                                 newBranches = [tableauxSolve (branch k ++ depLast:negDepLast:xs) (x:evaluated) relation maxIndex| k <- [1..length g]]
 
-                                branch k = [ Label (Set.singleton s) (if snd(g !! (k-1)) !! (i-1) then f else negateF f)  | (i, f) <- enumF, s <- Set.toList set]
+                                branch k = [ Signed F (Set.singleton s) (if snd(g !! (k-1)) !! (i-1) then f else negateF f)  | (i, f) <- enumF, s <- Set.toList set]
 
                                 enumF = zip [1..n] (fs)
                 
                 -- Box Rule
-                (Label set (Box f)) -> Node x newBranches
+                (Signed F set (Box f)) -> Node x newBranches
                                 where
                                         t = 2^(countIntOr f)
                                         func = fFunctions t set
                                         newBranches = [tableauxSolve (branch k:xs) (x:evaluated) (relations k ++ relation) newMaxIndex | k <- [1..length func] ]
                                         newMaxIndex = maxIndex + t
-                                        branch k = Label (Set.fromList [maxIndex+1..maxIndex+t]) f
+                                        branch k = Signed F (Set.fromList [maxIndex+1..maxIndex+t]) f
                                         relations k = [(snd(func !! (k-1)) !! (x-1) ,maxIndex+x) | x <- [1..t]]
 
                 -- Diamond Rule
-                (Label set (Diamond f)) ->
+                (Signed F set (Diamond f)) ->
                                         if any hasBoxLabel xs
                                                 then tableauxSolve (xs ++ [x]) evaluated relation maxIndex   -- wait for boxes first
                                                 else Node x [tableauxSolve (succs ++ xs) (x:evaluated) relation maxIndex]
                                         where
                                                 perWorld = [ [v | (u,v) <- relation, u == w] | w <- Set.toList set ]
-                                                succs    = [ Label (Set.fromList c) f | c <- sequence perWorld ]
+                                                succs    = [ Signed F (Set.fromList c) f | c <- sequence perWorld ]
 
 
  
@@ -282,18 +353,18 @@ generateCounterModel lfs rs =
 
                 if not (isModal (formula)) 
                 -- If true focuses on PL (Truth table)
-                then Left [(int, var, if Label (Set.singleton int) (NegProp var) `elem` lfs then 1 else 0) |  int <- k, var <- vars ]
+                then Left [(int, var, if (Signed F (Set.singleton int) (NegProp var) `elem` lfs) || (Signed T (Set.singleton int) (Prop var) `elem` lfs ) then 1 else 0) |  int <- k, var <- vars ]
 
                 -- Modal (Kripke model)
                 else  Right  (worlds,relations,valuations)              
                 where                  
-                        (Label set formula) = last lfs 
+                        (Signed F set formula) = last lfs 
                         k = Set.toList set
                         vars = uniqueVars formula
                         worlds = Set.toList $ Set.fromList $ k ++ [fst(w) | w <- rs] ++ [snd(w) | w <- rs]
                         relations = rs
                         valuations = [(v, indexes v) | v <- vars]
-                        indexes v =  Set.toList $ Set.fromList [ w | w <- worlds , Label (Set.singleton w) (NegProp v) `elem` lfs]
+                        indexes v =  Set.toList $ Set.fromList [ w | w <- worlds , Signed F (Set.singleton w) (NegProp v) `elem` lfs]
                                         
 
 
@@ -318,10 +389,12 @@ tableaux f = if not (checkLogic f)
                 let tree = tableauxSolve [lf] [] [] startMax
 
                 putStrLn $ show lf 
-                printTree tree
                 case (extractOpenBranch tree) of
                         Nothing -> putStrLn "Valid: no countermodel"
                         Just (lfs, rs) -> print (generateCounterModel lfs rs)
+
+                --printTree tree
+
 
 -- To run this program, you can run `runghc main.hs` from the directory containing the file
 -- you can make your own formulas in main below and test them out
@@ -354,9 +427,16 @@ main = do
         i7 = Box np `Or` Box nq `Or` Diamond (p `And` q)      -- <>p & <>q -> <>(p&q)
         i8 = Dep [] p Modal                                   -- dep(p): p is constant
         i9 = Dep [p] q Modal                                  -- dep(p,q)
-        i10 = Dep [] (Box p) Modal                            -- dep([]p)
+        i10 = Dep [] (Box p) Modal                            -- Dep[]
 
-    tableaux i9
+        -- my own tests for classical negation 
+        i11 = ClassicalNeg (p `Or` np)                 -- Invalid
+        i12 = ClassicalNeg (p `And` np)                -- Valid
+        i13 = ClassicalNeg (p `IntOr` np)              -- Invalid
+        i14 = ClassicalNeg (Dep [Prop "p1", Prop "p2"] q Propositional)   --  Invalid
+        i15 = (ClassicalNeg (Dep [p] q Propositional)) `Or` (Dep [p] q Propositional)    --Valid
+
+    tableaux i14
 
 
 
