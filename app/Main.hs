@@ -397,7 +397,7 @@ tableaux f = if not (checkLogic f)
                 --printTree tree             -- you can uncomment this if you want but be aware that it is not intuitive to look at for big branching formulas
 
 
--- To run this program, you can run `stack run` first and then `stack build` from the root directory
+-- To run this program, you can run `stack build` first and then `stack run` from the root directory
 -- you can make your own formulas in main below and test them out
 main :: IO ()
 main = do
